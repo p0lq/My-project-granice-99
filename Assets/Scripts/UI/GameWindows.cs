@@ -3,7 +3,7 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 
 // Окна поверх игры, как в старой игре: инвентарь [I]/[Tab], крафт [K], здоровье [H],
-// журнал [J], словарик [G], а также радио, записка и обмен, которые открываются из игры.
+// журнал [J], словарик [G], карта [M], а также радио, записка и обмен, которые открываются из игры.
 // Пока окно открыто, игра стоит (GameManager в состоянии Dialogue).
 //
 // Клавиши читаются напрямую с клавиатуры, а не через файл действий ввода: правка того файла
@@ -15,6 +15,9 @@ public class GameWindows : MonoBehaviour
         public GameObject root;
         public abstract void Build(Transform canvas);
         public abstract void Refresh();
+        public virtual void OnClosed() { }
+        // Каждый кадр, пока окно открыто (по реальному времени: игра на паузе).
+        public virtual void Tick() { }
         public bool IsOpen => root != null && root.activeSelf;
     }
 
@@ -35,6 +38,7 @@ public class GameWindows : MonoBehaviour
         windows["radio"] = new RadioWindow();
         windows["note"] = new NoteWindow();
         windows["trade"] = new TradeWindow();
+        windows["map"] = new MapWindow();
     }
 
     void OnDestroy()
@@ -69,8 +73,11 @@ public class GameWindows : MonoBehaviour
         var gm = GameManager.Instance;
         if (gm == null || (gm.Current != GameManager.State.Playing && gm.Current != GameManager.State.Dialogue))
             return;
-        if (instance.current != null)
+        if (instance.current != null && instance.current != w)
+        {
             instance.current.root.SetActive(false);
+            instance.current.OnClosed();
+        }
         instance.current = w;
         w.root.SetActive(true);
         w.Refresh();
@@ -85,13 +92,16 @@ public class GameWindows : MonoBehaviour
         if (instance == null || instance.current == null)
             return;
         instance.current.root.SetActive(false);
+        var closed = instance.current;
         instance.current = null;
+        closed.OnClosed();
         if (GameManager.Instance != null && GameManager.Instance.Current == GameManager.State.Dialogue && !DialogueUI.IsOpen)
             GameManager.Instance.Resume();
     }
 
     void Update()
     {
+        current?.Tick();
         var kb = Keyboard.current;
         var gm = GameManager.Instance;
         if (kb == null || gm == null)
@@ -119,6 +129,7 @@ public class GameWindows : MonoBehaviour
         Toggle(kb.hKey.wasPressedThisFrame, "health");
         Toggle(kb.jKey.wasPressedThisFrame, "journal");
         Toggle(kb.gKey.wasPressedThisFrame, "glossary");
+        Toggle(kb.mKey.wasPressedThisFrame, "map");
     }
 
     void Toggle(bool pressed, string id)

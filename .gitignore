@@ -116,3 +116,8 @@ InitTestScene*.unity*
 # Большие FBX Mixamo с моделью: из них сохраняются клипы .anim в Assets/Art/Animations
 /Assets/Art/Import/
 /Assets/Art/Import.meta
+
+/Screenshots/
+/Assets/_Recovery/
+/Assets/_Recovery.meta
+/My-project-granice-99/

@@ -42,9 +42,6 @@ public class WorldClock : MonoBehaviour
 
     public static bool IsNight => Darkness > 0.5f;
 
-    // Резко-континентальная степь: днём до +35, ночью до +5.
-    public static float AirTemp => 20f + 15f * Mathf.Sin((HourF - 9f) / 24f * 2f * Mathf.PI);
-
     // Сколько игровых минут прошло за этот кадр. Читают потребности героя.
     public float DeltaMinutes { get; private set; }
 
@@ -70,7 +67,14 @@ public class WorldClock : MonoBehaviour
         sun.intensity = daySunIntensity * (1f - dark / 0.86f) + 0.08f;
         sun.color = Color.Lerp(Color.white, new Color(1f, 0.6f, 0.4f), Mathf.Clamp01(dark * 2f));
         RenderSettings.ambientLight = Color.Lerp(dayAmbient, nightAmbient, dark / 0.86f);
+        float night = dark / 0.86f;
         if (Camera.main != null)
-            Camera.main.backgroundColor = Color.Lerp(new Color(0.78f, 0.72f, 0.6f), new Color(0.03f, 0.04f, 0.07f), dark / 0.86f);
+            Camera.main.backgroundColor = Color.Lerp(new Color(0.78f, 0.72f, 0.6f), new Color(0.03f, 0.04f, 0.07f), night);
+        // Дымка над степью: днём пыльно-жёлтая, на закате оранжевая, ночью тёмно-синяя и гуще.
+        var dusk = new Color(0.85f, 0.55f, 0.35f);
+        RenderSettings.fogColor = night < 0.5f
+            ? Color.Lerp(new Color(0.78f, 0.7f, 0.56f), dusk, night * 2f)
+            : Color.Lerp(dusk, new Color(0.04f, 0.05f, 0.08f), (night - 0.5f) * 2f);
+        RenderSettings.fogDensity = Mathf.Lerp(0.008f, 0.016f, night);
     }
 }

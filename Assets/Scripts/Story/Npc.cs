@@ -9,6 +9,10 @@ public class Npc : Interactable
     [SerializeField] string title = "";
     [Tooltip("id диалога в Assets/Resources/Data/Story.json")]
     [SerializeField] string dialogueId = "";
+    [Header("Расписание (метки планов домов 1–8)")]
+    [SerializeField] bool scheduled;
+    [SerializeField] Vector3 dayPoint;
+    [SerializeField] Vector3 nightPoint;
 
     Transform player;
     Quaternion idleRotation;
@@ -37,6 +41,19 @@ public class Npc : Interactable
 
     void Update()
     {
+        // Днём на работе, ночью дома. Переходит, только когда герой далеко,
+        // чтобы житель без анимации ходьбы не скользил по земле на глазах.
+        if (scheduled && !Talking && player != null)
+        {
+            Vector3 goal = WorldClock.IsNight ? nightPoint : dayPoint;
+            if ((transform.position - goal).sqrMagnitude > 0.25f && Vector3.Distance(player.position, transform.position) > 28f
+                && Vector3.Distance(player.position, goal) > 28f)
+            {
+                transform.position = goal;
+                idleRotation = transform.rotation;
+            }
+        }
+
         Quaternion target = idleRotation;
         if (player != null && (Talking || Vector3.Distance(player.position, transform.position) < 3f))
         {

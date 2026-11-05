@@ -29,6 +29,6 @@ public class PlayerSupplies : MonoBehaviour
         else if (GameSession.Data.thirst < 5f)
             GameMessages.Show("Пить пока не хочется");
         else
-            needs.Consume(drink);
+            ItemActions.Use(drink, needs);
     }
 }

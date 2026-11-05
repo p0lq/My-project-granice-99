@@ -85,12 +85,16 @@ public static class AnimatorControllerBuilder
 
         // Недостающие клипы берём у другой модели: Humanoid переносит анимацию между
         // скелетами. Так у героя есть модель, пока не скачаны его собственные анимации.
-        if (BorrowFrom.TryGetValue(modelName, out var donors))
+        // Жители (SK_Erlan, SK_Galya…) и другие бандиты (SK_Bandit2…) без своих клипов
+        // берут их у героя и бандита.
+        if (!BorrowFrom.TryGetValue(modelName, out var donors) && modelName != "SK_Grey")
+            donors = modelName.StartsWith("SK_Bandit") ? new[] { "SK_Bandit", "SK_Player", "SK_Grey" } : new[] { "SK_Player", "SK_Grey" };
+        if (donors != null)
             foreach (var donor in donors)
             {
                 var donorClips = LoadClips(folder, donor);
                 // Бандит стреляет: его удар — запись Firing Rifle героя (у героя это клип CrouchWalk).
-                if (modelName == "SK_Bandit" && !clips.ContainsKey("Attack") && donorClips.TryGetValue("CrouchWalk", out var fire))
+                if (modelName.StartsWith("SK_Bandit") && !clips.ContainsKey("Attack") && donorClips.TryGetValue("CrouchWalk", out var fire))
                     clips["Attack"] = fire;
                 var borrowed = new List<string>();
                 foreach (var pair in donorClips)
@@ -195,6 +199,8 @@ public static class AnimatorControllerBuilder
     static void AddPlayerLayers(AnimatorController controller, string folder, Dictionary<string, AnimationClip> clips)
     {
         controller.AddParameter("Weapon", AnimatorControllerParameterType.Int);
+        controller.AddParameter(new AnimatorControllerParameter { name = "StrikeSpeed", type = AnimatorControllerParameterType.Float, defaultFloat = 1f });
+        controller.AddParameter("WeaponKind", AnimatorControllerParameterType.Int);
 
         var arms = NewLayer(controller, CrouchArmsLayer, ArmsMask(), 0f);
         arms.defaultState = arms.AddState("Руки опущены");
@@ -207,11 +213,28 @@ public static class AnimatorControllerBuilder
         // замах двумя руками сверху похож на удар тяжёлым двуручным предметом.
         if (!clips.TryGetValue("Attack2H", out var crowbar))
             LoadClips(folder, "SK_Grey").TryGetValue("Attack", out crowbar);
-        AddStrike(attack, "Удар ножом", knife, PlayerCombat.OneHanded);
-        AddStrike(attack, "Удар монтировкой", crowbar, PlayerCombat.TwoHanded);
-        // Выстрел из ПМ или ружья — вскидка из записи Firing Rifle (у героя это клип CrouchWalk).
+        // Удар по виду оружия (параметр WeaponKind, PlayerCombat.KindOf): своя запись, если она
+        // скачана (SK_Player@AttackSlash, @AttackSwing, @AttackHeavy), иначе ближайшая из имеющихся.
+        clips.TryGetValue("AttackSlash", out var slash);
+        clips.TryGetValue("AttackSwing", out var swing);
+        clips.TryGetValue("AttackHeavy", out var heavy);
+        AddStrike(attack, "Укол ножом", knife, PlayerCombat.KindStab);
+        AddStrike(attack, "Рубящий удар", slash != null ? slash : knife, PlayerCombat.KindSlash);
+        AddStrike(attack, "Удар с размаха", swing != null ? swing : crowbar, PlayerCombat.KindSwing);
+        AddStrike(attack, "Удар сверху", heavy != null ? heavy : crowbar, PlayerCombat.KindHeavy);
+        // Выстрел из ПМ или ружья — вскидка из записи Firing Rifle (у героя это клип CrouchWalk);
+        // руки и ствол дальше ставит WeaponPose.
         clips.TryGetValue("CrouchWalk", out var fire);
-        AddStrike(attack, "Выстрел", fire, PlayerCombat.Gun);
+        AddStrike(attack, "Выстрел", fire, PlayerCombat.KindGun);
+
+        // «Действия» — то, что делает PlayerAction: состояния по именам клипов
+        // SK_Player@Eat, Drink, Reload, Climb, Hammer, Bandage. CharacterAnimator.PlayAction
+        // включает их напрямую (CrossFade), без переходов. Нет клипа — нет состояния.
+        var actions = NewLayer(controller, "Действия", UpperBodyMask(), 0f);
+        actions.defaultState = actions.AddState("Пусто");
+        foreach (string name in new[] { "Eat", "Drink", "Reload", "Climb", "Hammer", "Bandage" })
+            if (clips.TryGetValue(name, out var clip))
+                actions.AddState(name).motion = clip;
     }
 
     public const string CrouchArmsLayer = "Руки крадучись";
@@ -230,12 +253,15 @@ public static class AnimatorControllerBuilder
             return;
         var strike = sm.AddState(name);
         strike.motion = clip;
-        // Любой клип удара ускоряется или замедляется до длины перезарядки.
+        // Любой клип удара ускоряется или замедляется до длины перезарядки, а тяжёлое
+        // оружие ещё замедляет его параметром StrikeSpeed (PlayerCombat.StrikeSlowdown).
         strike.speed = clip.length / PlayerCombat.AttackDuration;
+        strike.speedParameter = "StrikeSpeed";
+        strike.speedParameterActive = true;
 
         var enter = sm.AddAnyStateTransition(strike);
         enter.AddCondition(AnimatorConditionMode.If, 0f, "Attack");
-        enter.AddCondition(AnimatorConditionMode.Equals, weapon, "Weapon");
+        enter.AddCondition(AnimatorConditionMode.Equals, weapon, "WeaponKind");
         enter.AddCondition(AnimatorConditionMode.IfNot, 0f, "Dead");
         enter.canTransitionToSelf = true;
         enter.hasExitTime = false;

@@ -23,6 +23,7 @@ public static class TestSceneBuilder
         var danger = GetMaterial("Danger", new Color(0.85f, 0.75f, 0.2f));
 
         Sun(1.2f, new Color(0.55f, 0.55f, 0.6f));
+        GraphicsSetup.Apply(GraphicsSetup.Look.Steppe);
         Ground(60f, ground);
 
         // Дома размером как в плане арта: 6×8 м, стены 3 м.

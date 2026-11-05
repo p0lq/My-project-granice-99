@@ -105,6 +105,17 @@ public class GameManager : MonoBehaviour
 
     public void SaveGame()
     {
+        if (GameSession.Data.hardcore)
+        {
+            GameMessages.Show("Суровый режим: игра сохраняется сама, когда спишь");
+            return;
+        }
+        SaveNow();
+    }
+
+    // Автосохранение во сне (и обычное по F5).
+    public void SaveNow()
+    {
         // Мёртвого или во время схватки не сохраняем, чтобы не записать безвыходное положение.
         if (playerHealth != null && playerHealth.IsDead)
             return;
@@ -148,6 +159,9 @@ public class GameManager : MonoBehaviour
     void OnPlayerDied()
     {
         loseTime = Time.time + loseDelay;
+        // Суровый режим: одна жизнь.
+        if (GameSession.Data.hardcore)
+            SaveSystem.Delete();
     }
 
     void SetState(State state)

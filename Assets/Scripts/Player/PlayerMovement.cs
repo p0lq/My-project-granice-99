@@ -107,6 +107,9 @@ public class PlayerMovement : MonoBehaviour
         // Усталость, перелом ноги и перегруз замедляют (PlayerNeeds).
         if (needs != null)
             speed *= needs.SpeedMultiplier;
+        // Вброд через реку — вдвое медленнее (вода выше колена).
+        if (transform.position.y < -0.4f)
+            speed *= 0.5f;
 
         if (direction.sqrMagnitude > 0.01f)
         {

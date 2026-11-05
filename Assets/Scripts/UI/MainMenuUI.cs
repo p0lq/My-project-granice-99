@@ -14,6 +14,8 @@ public class MainMenuUI : MonoBehaviour
     Button firstButton;
     InputField nameField;
     Text pointsText;
+    Button hardButton;
+    bool hardcore;
     Button startButton;
     readonly System.Collections.Generic.List<string> chosen = new();
     readonly System.Collections.Generic.Dictionary<string, Image> traitButtons = new();
@@ -84,6 +86,11 @@ public class MainMenuUI : MonoBehaviour
             traitButtons[id] = b.GetComponent<Image>();
         }
 
+        // Суровый режим из концепта: одна жизнь, сохранение только во сне, после гибели
+        // сохранение удаляется.
+        hardButton = UIFactory.SmallButton(panel.transform, "", () => { hardcore = !hardcore; UpdatePoints(); }, 640f);
+        UIFactory.Place((RectTransform)hardButton.transform, new Vector2(0.5f, 0f), new Vector2(0f, 36f), new Vector2(560f, 52f));
+
         startButton = UIFactory.Button(panel.transform, "Начать", StartGame);
         UIFactory.Place((RectTransform)startButton.transform, new Vector2(1f, 0f), new Vector2(-40f, 30f), new Vector2(420f, 64f));
         var back = UIFactory.Button(panel.transform, "Назад", () => ShowHero(false));
@@ -115,6 +122,11 @@ public class MainMenuUI : MonoBehaviour
         startButton.interactable = points >= 0;
         foreach (var pair in traitButtons)
             pair.Value.color = chosen.Contains(pair.Key) ? new Color(0.45f, 0.36f, 0.2f) : UIFactory.ButtonColor;
+        if (hardButton != null)
+        {
+            hardButton.GetComponentInChildren<Text>().text = hardcore ? "Режим: Суровый (одна жизнь, сохранение во сне)" : "Режим: Обычный (сохранение F5)";
+            hardButton.GetComponent<Image>().color = hardcore ? new Color(0.5f, 0.2f, 0.15f) : UIFactory.ButtonColor;
+        }
     }
 
     void ShowHero(bool show)
@@ -130,6 +142,7 @@ public class MainMenuUI : MonoBehaviour
             return;
         string name = string.IsNullOrWhiteSpace(nameField.text) ? "Выживший" : nameField.text.Trim();
         GameSession.NewGame(name, chosen);
+        GameSession.Data.hardcore = hardcore;
         SceneManager.LoadScene(SceneNames.Village);
     }
 

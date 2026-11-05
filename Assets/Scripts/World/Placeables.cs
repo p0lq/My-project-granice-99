@@ -1,8 +1,8 @@
 using System.Collections.Generic;
 using UnityEngine;
 
-// Объекты, которые ставит крафт. Строятся из примитивов в реальном размере и запоминаются
-// для сохранения (SaveSystem пишет их тип и место).
+// Объекты, которые ставит крафт. Строятся из моделей Poly Haven (если их нет, из примитивов)
+// в реальном размере и запоминаются для сохранения (SaveSystem пишет их тип и место).
 public static class Placeables
 {
     public class Placed
@@ -34,30 +34,50 @@ public static class Placeables
                 root.AddComponent<Campfire>().SetBurnTime(6 * 60f);
                 break;
             case "burzhuika":
-                Part(root, PrimitiveType.Cylinder, new Vector3(0f, 0.45f, 0f), new Vector3(0.6f, 0.45f, 0.6f), new Color(0.2f, 0.2f, 0.22f), true);
+                if (Model(root, "barrel_stove", 0.9f) == null)
+                    Part(root, PrimitiveType.Cylinder, new Vector3(0f, 0.45f, 0f), new Vector3(0.6f, 0.45f, 0.6f), new Color(0.2f, 0.2f, 0.22f), true);
                 Part(root, PrimitiveType.Cylinder, new Vector3(0f, 1.4f, 0f), new Vector3(0.12f, 0.5f, 0.12f), new Color(0.25f, 0.25f, 0.27f), false);
                 Flame(root);
                 // Печка горит всегда: в ней и греются, и готовят.
                 root.AddComponent<Campfire>();
                 break;
             case "workbench":
-                Part(root, PrimitiveType.Cube, new Vector3(0f, 0.45f, 0f), new Vector3(1.6f, 0.9f, 0.7f), new Color(0.45f, 0.33f, 0.2f), true);
+                if (Model(root, "WoodenTable_01", 1.6f) != null)
+                    PropModels.Create("metal_toolbox", root.transform, 0.4f)?.transform.SetLocalPositionAndRotation(new Vector3(0.4f, 0.49f, 0f), Quaternion.identity);
+                else
+                    Part(root, PrimitiveType.Cube, new Vector3(0f, 0.45f, 0f), new Vector3(1.6f, 0.9f, 0.7f), new Color(0.45f, 0.33f, 0.2f), true);
                 root.AddComponent<Workbench>();
                 break;
             case "rain_collector":
-                Part(root, PrimitiveType.Cylinder, new Vector3(0f, 0.4f, 0f), new Vector3(0.8f, 0.4f, 0.8f), new Color(0.3f, 0.4f, 0.5f), true);
-                Part(root, PrimitiveType.Cube, new Vector3(0f, 0.85f, 0f), new Vector3(1.4f, 0.05f, 1.4f), new Color(0.3f, 0.45f, 0.35f), false);
+                if (Model(root, "barrel_03", 0.9f) == null)
+                    Part(root, PrimitiveType.Cylinder, new Vector3(0f, 0.4f, 0f), new Vector3(0.8f, 0.4f, 0.8f), new Color(0.3f, 0.4f, 0.5f), true);
+                Part(root, PrimitiveType.Cube, new Vector3(0f, 0.95f, 0f), new Vector3(1.4f, 0.05f, 1.4f), new Color(0.3f, 0.45f, 0.35f), false);
                 root.AddComponent<RainCollector>();
                 break;
             case "can_alarm":
                 for (int i = 0; i < 3; i++)
-                    Part(root, PrimitiveType.Cylinder, new Vector3(-0.3f + i * 0.3f, 0.6f, 0f), new Vector3(0.1f, 0.06f, 0.1f), new Color(0.6f, 0.6f, 0.62f), false);
+                {
+                    var can = PropModels.Create("can_rusted", root.transform, 0.12f);
+                    if (can != null)
+                        can.transform.localPosition = new Vector3(-0.3f + i * 0.3f, 0.55f, 0f);
+                    else
+                        Part(root, PrimitiveType.Cylinder, new Vector3(-0.3f + i * 0.3f, 0.6f, 0f), new Vector3(0.1f, 0.06f, 0.1f), new Color(0.6f, 0.6f, 0.62f), false);
+                }
                 Part(root, PrimitiveType.Cube, new Vector3(0f, 0.7f, 0f), new Vector3(1.2f, 0.01f, 0.01f), new Color(0.7f, 0.65f, 0.5f), false);
                 root.AddComponent<CanAlarm>();
                 break;
         }
         All.Add(new Placed { kind = kind, position = position, obj = root });
         return root;
+    }
+
+    // Модель на земле с коробчатым коллайдером по её габаритам. null, если модели нет.
+    static GameObject Model(GameObject root, string model, float size)
+    {
+        var holder = PropModels.Create(model, root.transform, size);
+        if (holder != null)
+            PropModels.AddBox(holder);
+        return holder;
     }
 
     static void Flame(GameObject root)

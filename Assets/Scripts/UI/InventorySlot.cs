@@ -2,69 +2,107 @@ using UnityEngine;
 using UnityEngine.EventSystems;
 using UnityEngine.UI;
 
-// Ячейка сетки или слот надетого.
-public class InventorySlot : MonoBehaviour, IPointerClickHandler, IBeginDragHandler, IDragHandler, IEndDragHandler, IPointerEnterHandler
+// Одна клетка инвентаря. Показывает картинку предмета и сколько их.
+// Когда по клетке кликают, она говорит об этом окну инвентаря.
+public class InventorySlot : MonoBehaviour, IPointerClickHandler
 {
-    public ItemStack Stack { get; private set; }
-    public string Slot { get; private set; }
-    public int Index { get; private set; }
-    InventoryWindow owner;
-    Image back;
-    Text label;
-    Text count;
+    public ItemStack stack;          // что лежит в клетке (null - пусто)
+    public string slotName;          // если это клетка надетого: "weapon", "head"... иначе null
+    public bool isContainer;         // клетка справа (ящик или земля)
+    public InventoryWindow window;
 
-    public static InventorySlot Create(Transform parent, Vector2 position, InventoryWindow owner, int index, string slot)
+    public Image back;
+    public Image icon;
+    public Text nameText;
+    public Text countText;
+
+    public static InventorySlot Create(Transform parent, Vector2 position, InventoryWindow window, string slotName, bool isContainer)
     {
-        var img = UIFactory.Image("Ячейка", parent, new Color(0.18f, 0.16f, 0.14f));
+        Image img = UIFactory.Image("Ячейка", parent, new Color(0.18f, 0.16f, 0.14f));
         UIFactory.Place(img.rectTransform, new Vector2(0f, 1f), position, new Vector2(96f, 96f));
-        var view = img.gameObject.AddComponent<InventorySlot>();
-        view.owner = owner;
-        view.Index = index;
-        view.Slot = slot;
-        view.back = img;
-        view.label = UIFactory.Text("Имя", img.transform, "", 15, TextAnchor.MiddleCenter);
-        var r = UIFactory.Stretch(view.label.rectTransform);
-        r.offsetMin = new Vector2(4f, 14f);
-        r.offsetMax = new Vector2(-4f, -4f);
-        view.count = UIFactory.Text("Количество", img.transform, "", 16, TextAnchor.LowerRight);
-        UIFactory.Stretch(view.count.rectTransform).offsetMax = new Vector2(-6f, 0f);
-        return view;
+
+        InventorySlot cell = img.gameObject.AddComponent<InventorySlot>();
+        cell.window = window;
+        cell.slotName = slotName;
+        cell.isContainer = isContainer;
+        cell.back = img;
+
+        cell.icon = UIFactory.Image("Иконка", img.transform, Color.white);
+        cell.icon.preserveAspect = true;
+        cell.icon.raycastTarget = false;
+        RectTransform r1 = UIFactory.Stretch(cell.icon.rectTransform);
+        r1.offsetMin = new Vector2(6f, 8f);
+        r1.offsetMax = new Vector2(-6f, -6f);
+
+        cell.nameText = UIFactory.Text("Имя", img.transform, "", 15, TextAnchor.MiddleCenter);
+        RectTransform r2 = UIFactory.Stretch(cell.nameText.rectTransform);
+        r2.offsetMin = new Vector2(4f, 14f);
+        r2.offsetMax = new Vector2(-4f, -4f);
+
+        cell.countText = UIFactory.Text("Количество", img.transform, "", 17, TextAnchor.LowerRight);
+        cell.countText.gameObject.AddComponent<Outline>().effectColor = Color.black;
+        UIFactory.Stretch(cell.countText.rectTransform).offsetMax = new Vector2(-6f, 0f);
+        return cell;
     }
 
-    public void Set(ItemStack stack)
+    public void Show(ItemStack newStack)
     {
-        Stack = stack;
-        label.text = stack != null ? InventoryWindow.ShortName(stack) : "";
-        count.text = stack != null && stack.count > 1 ? $"×{stack.count}" : stack?.dur >= 0f ? $"{stack.dur:0}" : "";
-        // Цвет ячейки по виду предмета, чтобы еду, лекарства и оружие было видно издалека.
-        back.color = stack?.Def == null ? new Color(0.18f, 0.16f, 0.14f) : stack.Def.type switch
+        stack = newStack;
+
+        if (stack == null)
         {
-            "food" or "drink" => new Color(0.24f, 0.3f, 0.18f),
-            "medical" => new Color(0.32f, 0.16f, 0.16f),
-            "weapon" or "gun" or "ammo" => new Color(0.26f, 0.26f, 0.3f),
-            "clothing" => new Color(0.22f, 0.24f, 0.32f),
-            "book" or "note" => new Color(0.3f, 0.26f, 0.16f),
-            _ => new Color(0.24f, 0.22f, 0.2f),
-        };
+            icon.enabled = false;
+            nameText.text = "";
+            countText.text = "";
+            back.color = new Color(0.18f, 0.16f, 0.14f);
+            return;
+        }
+
+        Sprite picture = ItemIcons.Get(stack.id);
+        if (picture != null)
+        {
+            icon.sprite = picture;
+            icon.enabled = true;
+            nameText.text = "";
+        }
+        else
+        {
+            // картинки нет - пишем название
+            icon.enabled = false;
+            nameText.text = InventoryWindow.ShortName(stack);
+        }
+
+        if (stack.count > 1)
+            countText.text = "x" + stack.count;
+        else
+            countText.text = "";
+
+        // цвет клетки чтобы было видно где еда где лекарства
+        string type = "";
+        if (stack.Def != null)
+            type = stack.Def.type;
+        if (type == "food" || type == "drink")
+            back.color = new Color(0.24f, 0.3f, 0.18f);
+        else if (type == "medical")
+            back.color = new Color(0.32f, 0.16f, 0.16f);
+        else if (type == "weapon" || type == "gun" || type == "ammo")
+            back.color = new Color(0.26f, 0.26f, 0.3f);
+        else if (type == "clothing")
+            back.color = new Color(0.22f, 0.24f, 0.32f);
+        else if (type == "book" || type == "note")
+            back.color = new Color(0.3f, 0.26f, 0.16f);
+        else
+            back.color = new Color(0.24f, 0.22f, 0.2f);
     }
 
     public void OnPointerClick(PointerEventData e)
     {
-        if (Stack == null)
+        if (stack == null)
             return;
+
         if (e.button == PointerEventData.InputButton.Right)
-            ItemActions.Use(Stack, FindAnyObjectByType<PlayerNeeds>());
+            window.CellRightClick(this);
         else
-            owner.Select(Stack);
+            window.CellLeftClick(this);
     }
-
-    public void OnPointerEnter(PointerEventData e)
-    {
-        if (Stack != null)
-            owner.Select(Stack);
-    }
-
-    public void OnBeginDrag(PointerEventData e) => owner.BeginDrag(this, e);
-    public void OnDrag(PointerEventData e) => owner.Drag(e);
-    public void OnEndDrag(PointerEventData e) => owner.EndDrag(e);
 }

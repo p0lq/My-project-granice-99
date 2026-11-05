@@ -1,13 +1,13 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.AI;
 
 // «Серый». Бродит вокруг точки появления, замечает игрока глазами или на слух,
 // преследует и бьёт. Видит плохо и недалеко (ночью ещё хуже), слышит хорошо: бег и удары
 // выдают игрока, присед почти нет.
 // С галочкой human и ranged это бандит «Волков степи»: видит дальше, не кричит и стреляет
 // из ПМ, если игрок в прямой видимости. Мёртвого врага можно обыскать (таблица corpseLoot).
-[RequireComponent(typeof(NavMeshAgent))]
+// Ходит по клеткам PathGrid: путь пересчитывается раз в полсекунды.
 [RequireComponent(typeof(Health))]
 public class EnemyAI : MonoBehaviour, ISaveable
 {
@@ -56,11 +56,14 @@ public class EnemyAI : MonoBehaviour, ISaveable
     [SerializeField] string corpseLoot = "corpse_infected";
     [SerializeField] string corpseName = "тело «Серого»";
 
+    [Header("Вид «Серого»")]
+    [Tooltip("«Кашляющий»: заходится кашлем, этим выдаёт себя издалека")]
+    [SerializeField] bool coughs;
+
     [Header("Блуждание")]
     [SerializeField] float wanderRadius = 6f;
     [SerializeField] float wanderPause = 3f;
 
-    NavMeshAgent agent;
     Health health;
     Transform player;
     PlayerMovement playerMovement;
@@ -78,7 +81,16 @@ public class EnemyAI : MonoBehaviour, ISaveable
     float attackAnimTime;
     bool wasHunting;
     float pendingShotTime = -1f;
+    float nextCough;
     Vector3 startPosition;
+
+    // ходьба по пути
+    List<Vector3> path;
+    int pathStep;
+    float moveSpeed;
+    bool moving;
+    float nextRepath;
+    float speedNow;
 
     public State Current { get; private set; } = State.Wander;
 
@@ -88,7 +100,7 @@ public class EnemyAI : MonoBehaviour, ISaveable
     void OnEnable() => All.Add(this);
 
     void OnDisable() => All.Remove(this);
-    public float CurrentSpeed => agent != null && agent.enabled ? agent.velocity.magnitude : 0f;
+    public float CurrentSpeed => speedNow;
     public event Action Attacked;
     public event Action<Vector3, Vector3> Fired;
     public bool Human => human;
@@ -100,7 +112,6 @@ public class EnemyAI : MonoBehaviour, ISaveable
     void Awake()
     {
         startPosition = transform.position;
-        agent = GetComponent<NavMeshAgent>();
         health = GetComponent<Health>();
         health.Died += OnDied;
         health.Damaged += _ => lastSeenTime = Time.time; // ударили — значит, знает, где игрок
@@ -108,9 +119,6 @@ public class EnemyAI : MonoBehaviour, ISaveable
 
     void Start()
     {
-        // Агента включаем только здесь: сетку строит RuntimeNavMesh в Awake,
-        // а включённый раньше агент не найдёт её и выдаст предупреждение.
-        agent.enabled = true;
         home = transform.position;
 
         // С моделью паузы подстраиваются под длину её анимаций (выход из клипа на 90 %).
@@ -136,8 +144,11 @@ public class EnemyAI : MonoBehaviour, ISaveable
 
     void Update()
     {
-        if (Current == State.Dead || !agent.isOnNavMesh)
+        if (Current == State.Dead || PathGrid.Instance == null)
+        {
+            speedNow = 0f;
             return;
+        }
 
         bool playerAlive = player != null && (playerHealth == null || !playerHealth.IsDead);
         if (playerAlive && Notices())
@@ -149,6 +160,12 @@ public class EnemyAI : MonoBehaviour, ISaveable
             Alerted?.Invoke();
         }
         wasHunting = hunting;
+
+        if (coughs && Time.time >= nextCough)
+        {
+            Sfx.Play(SoundId.Cough, transform.position + Vector3.up * 1.6f, hunting ? 0.5f : 0.35f, 0.1f);
+            nextCough = Time.time + UnityEngine.Random.Range(hunting ? 3f : 6f, hunting ? 7f : 14f);
+        }
 
         if (hunting && Time.time < screamUntil)
             Scream();
@@ -162,6 +179,8 @@ public class EnemyAI : MonoBehaviour, ISaveable
             Attack();
         else
             Chase();
+
+        Walk();
 
         if (pendingShotTime > 0f && Time.time >= pendingShotTime)
         {
@@ -192,7 +211,7 @@ public class EnemyAI : MonoBehaviour, ISaveable
         // Свет фонарика видно с любой стороны и дальше, чем самого игрока.
         bool lightVisible = playerFlashlight != null && playerFlashlight.IsOn && distance < playerFlashlight.AttractRange;
         // «Серые» ночью видят плохо, люди — как днём.
-        float sight = human || !WorldClock.IsNight ? sightRange : sightRange * 0.6f;
+        float sight = (human || !WorldClock.IsNight ? sightRange : sightRange * 0.6f);
         bool inSight = distance <= sight && Vector3.Angle(transform.forward, toPlayer) <= sightAngle * 0.5f;
         if (!lightVisible && !inSight)
             return false;
@@ -208,17 +227,85 @@ public class EnemyAI : MonoBehaviour, ISaveable
     void Wander()
     {
         Current = State.Wander;
-        agent.speed = wanderSpeed;
-        agent.isStopped = false;
+        moveSpeed = wanderSpeed;
+        moving = path != null;
 
-        if (agent.pathPending || agent.remainingDistance > 0.3f || Time.time < nextWanderTime)
+        // ещё идёт к точке или стоит и ждёт
+        if (path != null || Time.time < nextWanderTime)
             return;
 
         Vector2 offset = UnityEngine.Random.insideUnitCircle * wanderRadius;
         Vector3 point = home + new Vector3(offset.x, 0f, offset.y);
-        if (NavMesh.SamplePosition(point, out NavMeshHit navHit, 2f, NavMesh.AllAreas))
-            agent.SetDestination(navHit.position);
+        Vector3? freePoint = PathGrid.Instance.FreePointNear(point);
+        if (freePoint != null)
+        {
+            path = PathGrid.Instance.FindPath(transform.position, freePoint.Value, 3000);
+            pathStep = 0;
+            moving = path != null;
+        }
         nextWanderTime = Time.time + wanderPause + UnityEngine.Random.Range(0f, wanderPause);
+    }
+
+    // Идти к цели. Путь ищем заново не чаще раза в полсекунды и только если цель сдвинулась.
+    // Возвращает false, если дойти нельзя.
+    bool GoTo(Vector3 target)
+    {
+        moving = true;
+        if (Time.time < nextRepath)
+            return path != null;
+        nextRepath = Time.time + 0.5f;
+        path = PathGrid.Instance.FindPath(transform.position, target);
+        pathStep = 0;
+        if (path == null)
+        {
+            moving = false;
+            return false;
+        }
+        return true;
+    }
+
+    // Шаг по пути в этом кадре.
+    void Walk()
+    {
+        speedNow = 0f;
+        if (!moving || path == null)
+            return;
+        if (pathStep >= path.Count)
+        {
+            path = null;
+            moving = false;
+            return;
+        }
+
+        Vector3 target = path[pathStep];
+        Vector3 dir = target - transform.position;
+        dir.y = 0f;
+        if (dir.magnitude < 0.15f)
+        {
+            pathStep++;
+            return;
+        }
+        dir = dir.normalized;
+
+        // впереди закрытая дверь - ломаем её
+        RaycastHit hit;
+        if (Physics.Raycast(transform.position + Vector3.up * 1.1f, dir, out hit, 0.7f, ~0, QueryTriggerInteraction.Ignore))
+        {
+            Door door = hit.collider.GetComponentInParent<Door>();
+            if (door != null && door.CanBeBashed)
+            {
+                BashDoor(door, door.Center - transform.position);
+                return;
+            }
+        }
+
+        Vector3 pos = transform.position + dir * moveSpeed * Time.deltaTime;
+        // высота: встаём на землю или пол под собой
+        if (Physics.Raycast(pos + Vector3.up * 1.0f, Vector3.down, out hit, 3f, ~0, QueryTriggerInteraction.Ignore))
+            pos.y = hit.point.y;
+        transform.position = pos;
+        transform.rotation = Quaternion.RotateTowards(transform.rotation, Quaternion.LookRotation(dir), 360f * Time.deltaTime);
+        speedNow = moveSpeed;
     }
 
     void Scream()
@@ -230,24 +317,19 @@ public class EnemyAI : MonoBehaviour, ISaveable
             transform.rotation = Quaternion.RotateTowards(transform.rotation, Quaternion.LookRotation(dir), 360f * Time.deltaTime);
     }
 
-    // Стоять на месте, пока играет крик или удар. Скорость обнуляем сразу:
-    // isStopped только перестаёт вести по пути, а разгон ещё несёт агента вперёд.
+    // Стоять на месте, пока играет крик или удар.
     void Hold()
     {
-        agent.isStopped = true;
-        agent.velocity = Vector3.zero;
+        moving = false;
     }
 
     void Chase()
     {
         Current = State.Chase;
-        agent.speed = chaseSpeed;
-        agent.isStopped = false;
+        moveSpeed = chaseSpeed;
 
-        // Путь до игрока не достраивается до конца (PathPartial) — значит, он закрылся
-        // за дверью. Идём к этой двери и ломимся в неё.
-        bool blocked = agent.hasPath && !agent.pathPending && agent.pathStatus == NavMeshPathStatus.PathPartial;
-        var door = DoorBetween() ?? (blocked ? Door.NearestBashable(player.position, doorSearchRadius) : null);
+        // Закрытая дверь прямо между нами и она близко - ломаем.
+        var door = DoorBetween();
         if (door != null)
         {
             Vector3 toDoor = door.Center - transform.position;
@@ -257,10 +339,18 @@ public class EnemyAI : MonoBehaviour, ISaveable
                 BashDoor(door, toDoor);
                 return;
             }
-            agent.SetDestination(door.Center);
-            return;
         }
-        agent.SetDestination(player.position);
+        // До игрока не дойти - значит, он заперся. Идём к ближайшей двери возле него.
+        if (!GoTo(player.position))
+        {
+            var near = Door.NearestBashable(player.position, doorSearchRadius);
+            if (near != null)
+            {
+                path = PathGrid.Instance.FindPath(transform.position, near.Center);
+                pathStep = 0;
+                moving = path != null;
+            }
+        }
     }
 
     void BashDoor(Door door, Vector3 toDoor)
@@ -315,9 +405,8 @@ public class EnemyAI : MonoBehaviour, ISaveable
     {
         Current = State.Dead;
         pendingHitTime = -1f;
-        if (agent.isOnNavMesh)
-            agent.isStopped = true;
-        agent.enabled = false;
+        moving = false;
+        speedNow = 0f;
 
         // Тело остаётся лежать, но больше не мешает проходу и ударам.
         foreach (var c in GetComponentsInChildren<Collider>())
@@ -393,10 +482,8 @@ public class EnemyAI : MonoBehaviour, ISaveable
             return;
         var ci = System.Globalization.CultureInfo.InvariantCulture;
         var pos = new Vector3(float.Parse(parts[1], ci), transform.position.y, float.Parse(parts[2], ci));
-        if (agent.enabled && agent.isOnNavMesh)
-            agent.Warp(pos);
-        else
-            transform.position = pos;
+        transform.position = pos;
+        path = null;
         if (parts[0] == "dead" && !health.IsDead)
             health.Drain(health.Current);
     }

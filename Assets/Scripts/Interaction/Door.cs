@@ -1,6 +1,5 @@
 using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.AI;
 
 // Дверь на петлях. Объект с этим скриптом стоит на оси петель, полотно его дочерний объект,
 // поэтому дверь поворачивается вокруг края, а не вокруг центра.
@@ -33,11 +32,15 @@ public class Door : Interactable, ISaveable
     Quaternion openRotation;
     bool open;
     bool broken;
+    bool boarded;
+    GameObject boards;
     float lastBashTime = float.NegativeInfinity;
     AudioSource bashSound;
     Collider panel;
 
     public bool CanBeBashed => !metal && !broken && !open;
+    public bool CanBoard => !metal && !broken && !boarded;
+    public bool Boarded => boarded;
     public Vector3 Center => panel != null ? panel.bounds.center : transform.position;
     public override bool CanInteract => !broken;
 
@@ -45,6 +48,8 @@ public class Door : Interactable, ISaveable
     {
         get
         {
+            if (boarded)
+                return GameSession.Has("crowbar") || GameSession.Has("hammer") ? "Отодрать доски с двери" : "Дверь заколочена";
             if (locked)
                 return needsItem && GameSession.Has(requiredItem) ? $"Отпереть {doorName}" : lockedMessage;
             return open ? $"Закрыть {doorName}" : $"Открыть {doorName}";
@@ -72,7 +77,7 @@ public class Door : Interactable, ISaveable
 
     string saveKey;
     public string SaveKey => saveKey ??= SaveKeys.Of(this, transform.position);
-    public string SaveState() => $"{(open ? 1 : 0)};{(broken ? 1 : 0)};{(locked ? 1 : 0)};{strength.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+    public string SaveState() => $"{(open ? 1 : 0)};{(broken ? 1 : 0)};{(locked ? 1 : 0)};{strength.ToString(System.Globalization.CultureInfo.InvariantCulture)};{(boarded ? 1 : 0)}";
     public void LoadState(string state)
     {
         var p = state.Split(';');
@@ -84,6 +89,8 @@ public class Door : Interactable, ISaveable
         if (p[1] == "1" && !broken)
             Break(false);
         transform.localRotation = open ? openRotation : closedRotation;
+        if (p.Length > 4 && p[4] == "1" && !boarded)
+            Board(false);
     }
 
     void OnEnable() => all.Add(this);
@@ -95,19 +102,6 @@ public class Door : Interactable, ISaveable
         closedRotation = transform.localRotation;
         openRotation = closedRotation * Quaternion.Euler(0f, openAngle, 0f);
         panel = GetComponentInChildren<Collider>();
-
-        // Дверь меняет проходимость, поэтому в сетку навигации её не запекаем,
-        // а вырезаем препятствием, которое двигается вместе с полотном.
-        foreach (var c in GetComponentsInChildren<BoxCollider>())
-        {
-            if (c.GetComponent<NavMeshObstacle>() != null)
-                continue;
-            var obstacle = c.gameObject.AddComponent<NavMeshObstacle>();
-            obstacle.shape = NavMeshObstacleShape.Box;
-            obstacle.center = c.center;
-            obstacle.size = c.size;
-            obstacle.carving = true;
-        }
     }
 
     void Update()
@@ -126,6 +120,11 @@ public class Door : Interactable, ISaveable
 
     public override void Interact(PlayerInteractor player)
     {
+        if (boarded)
+        {
+            Unboard(player);
+            return;
+        }
         if (locked)
         {
             if (needsItem && GameSession.Has(requiredItem))
@@ -154,6 +153,72 @@ public class Door : Interactable, ISaveable
             open = true;
             Sfx.Play(OpenCloseSound(), transform.position + Vector3.up, 0.5f, 0f);
         }
+    }
+
+    // Заколотить (Barricader): дверь закрывается, держит втрое больше ударов, изнутри её
+    // можно только отодрать обратно.
+    public void Board(bool sound = true)
+    {
+        boarded = true;
+        open = false;
+        strength = Mathf.Max(strength, 0f) + 180f;
+        if (boards == null)
+            boards = BuildBoards();
+        boards.SetActive(true);
+        if (sound)
+            Sfx.Play(SoundId.Hammer, Center, 0.6f);
+    }
+
+    void Unboard(PlayerInteractor player)
+    {
+        var action = player.GetComponent<PlayerAction>();
+        if (action == null || action.Busy)
+            return;
+        if (!GameSession.Has("crowbar") && !GameSession.Has("hammer"))
+        {
+            GameMessages.Show("Без монтировки или молотка доски не отодрать");
+            return;
+        }
+        action.Begin("Отдираю доски", 5f, () =>
+        {
+            boarded = false;
+            strength = Mathf.Min(strength, 90f);
+            if (boards != null)
+                boards.SetActive(false);
+            GameSession.Add("planks", 1);
+            GameMessages.Show("Отодрал доски. Одна уцелела");
+        }, 9f, "Hammer");
+    }
+
+    // Доски крест-накрест поверх полотна с обеих сторон. Строятся по полотну в его текущем
+    // (закрытом) положении и дальше двигаются вместе с петлёй.
+    GameObject BuildBoards()
+    {
+        var root = new GameObject("Доски");
+        root.transform.SetParent(transform, false);
+        var p = panel != null ? panel.transform : transform;
+        Vector3 s = p.lossyScale;
+        bool alongX = Mathf.Abs(s.x) >= Mathf.Abs(s.z);
+        Vector3 axis = alongX ? p.right : p.forward;
+        Vector3 normal = alongX ? p.forward : p.right;
+        float width = alongX ? Mathf.Abs(s.x) : Mathf.Abs(s.z);
+        Vector3 center = panel != null ? panel.bounds.center : transform.position + Vector3.up;
+        var mat = new Material(Shader.Find("Universal Render Pipeline/Lit")) { color = new Color(0.5f, 0.38f, 0.24f) };
+        foreach (float side in new[] { -1f, 1f })
+            foreach (float angle in new[] { 32f, -32f, 0f })
+            {
+                var plank = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                Destroy(plank.GetComponent<Collider>());
+                plank.GetComponent<Renderer>().sharedMaterial = mat;
+                plank.transform.position = center + normal * side * 0.07f + Vector3.up * (angle == 0f ? 0.55f : 0f);
+                plank.transform.rotation = Quaternion.AngleAxis(angle, normal) * Quaternion.LookRotation(normal, Vector3.up);
+                // Ось X доски — вдоль полотна.
+                plank.transform.localScale = new Vector3(width * 1.3f, 0.14f, 0.03f);
+                if (Vector3.Dot(plank.transform.right, axis) < 0f)
+                    plank.transform.rotation *= Quaternion.Euler(0f, 180f, 0f);
+                plank.transform.SetParent(root.transform, true);
+            }
+        return root;
     }
 
     // Удар «Серого» по закрытой двери.
@@ -197,12 +262,13 @@ public class Door : Interactable, ISaveable
     void Break(bool announce = true)
     {
         broken = true;
+        boarded = false;
+        if (boards != null)
+            boards.SetActive(false);
         locked = false;
         open = true;
         // Выломанная дверь висит криво и больше не закрывается.
         openRotation = closedRotation * Quaternion.Euler(8f, openAngle * 0.8f, 0f);
-        foreach (var obstacle in GetComponentsInChildren<NavMeshObstacle>())
-            obstacle.enabled = false;
         if (!announce)
             return;
         Sfx.Play(SoundId.DoorClose, transform.position + Vector3.up, 0.6f, 0f);

@@ -4,7 +4,6 @@ using System.IO;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
-using UnityEngine.AI;
 using Object = UnityEngine.Object;
 
 // Общие детали для сборщиков сцен: материалы, блоки, стены, персонажи, камера, системы уровня.
@@ -26,12 +25,124 @@ public static class SceneBuildKit
     public static UnityEngine.SceneManagement.Scene NewScene() =>
         EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
 
+    // Светящиеся материалы: с постобработкой (bloom) они дают ореол — угли, лампы, предметы.
+    static readonly System.Collections.Generic.Dictionary<string, float> Emissive = new()
+    {
+        { "Fire", 4f }, { "Lamp", 3f }, { "Item", 0.8f }, { "Antidote", 1.5f },
+    };
+
+    // Текстуры ambientCG (CC0) под материалы: id набора, оттенок поверх текстуры и сколько
+    // метров на один повтор. Цвет материала из палитры остаётся оттенком: белая штукатурка
+    // становится голубой у «WallBlue», доски — темнее у «DarkWood».
+    static readonly System.Collections.Generic.Dictionary<string, (string tex, float tile)> Surfaces = new()
+    {
+        { "Ground", ("Ground109", 4f) },
+        { "Wall", ("Plaster001", 2.5f) },
+        { "WallBlue", ("Plaster001", 2.5f) },
+        { "Frame", ("Plaster001", 1.5f) },
+        { "Brick", ("Bricks097", 1.5f) },
+        { "Roof", ("CorrugatedSteel007A", 2f) },
+        { "Slate", ("RoofingTiles013A", 2f) },
+        { "Box", ("Planks037A", 1.5f) },
+        { "DarkWood", ("Planks037A", 1.5f) },
+        { "Metal", ("Metal055B", 1.5f) },
+        { "Rust", ("Metal053C", 1.5f) },
+        { "Concrete", ("Concrete034", 2.5f) },
+        { "BunkerWall", ("Concrete034", 2.5f) },
+        { "Road", ("Road007", 6f) },
+        { "CarGreen", ("PaintedMetal004", 2f) },
+        { "CarBlue", ("PaintedMetal004", 2f) },
+        { "TractorRed", ("PaintedMetal004", 2f) },
+        { "Felt", ("Fabric034", 1.5f) },
+        { "FeltDark", ("Fabric034", 1.5f) },
+        { "AwningRed", ("Fabric034", 1.5f) },
+        { "Grass", ("Ground109", 4f) },
+        { "FloorWood", ("WoodFloor043", 2f) },
+        { "FloorWoodLight", ("WoodFloor040", 2f) },
+        { "FloorTiles", ("Tiles036", 1.2f) },
+        { "WallTiles", ("Tiles074", 0.9f) },
+        { "Linoleum", ("Tiles036", 1.8f) },
+        { "Wallpaper", ("Wallpaper001A", 1.5f) },
+        { "WallpaperBlue", ("Wallpaper001A", 1.5f) },
+        { "WallpaperGreen", ("Wallpaper001A", 1.5f) },
+        { "WallpaperRose", ("Wallpaper001A", 1.5f) },
+        { "WallpaperYellow", ("Wallpaper001A", 1.5f) },
+        { "WallpaperOld", ("Wallpaper002B", 2f) },
+        { "Whitewash", ("Wallpaper002B", 2.5f) },
+        { "Dirt", ("Ground062S", 3f) },
+        { "Sand", ("Ground054", 4f) },
+        { "Salt", ("Ground033", 5f) },
+        { "Gravel", ("Gravel023", 2f) },
+        { "RustShip", ("Rust009", 3f) },
+        { "OldPlanks", ("Planks023A", 1.5f) },
+        { "Curtain", ("Fabric034", 0.8f) },
+        { "Mattress", ("Fabric034", 0.6f) },
+        { "Blanket", ("Fabric034", 0.8f) },
+        { "Enamel", ("PaintedMetal004", 1.5f) },
+        { "Locker", ("PaintedMetal004", 1.5f) },
+        { "PaintedWood", ("Planks037A", 1.2f) },
+        { "Sandbag", ("Fabric034", 0.6f) },
+        { "Rail", ("Metal053C", 1f) },
+        { "Sleeper", ("Planks023A", 1f) },
+    };
+
+    // Насколько оттенок палитры перекрывает цвет текстуры: обои и ткань красятся почти
+    // полностью, штукатурка и земля лишь слегка.
+    static float TintStrength(string name) => name switch
+    {
+        "Wall" or "Frame" or "Ground" or "Whitewash" => 0.35f,
+        "Grass" => 0.85f,
+        _ when name.StartsWith("Wallpaper") && name != "WallpaperOld" => 0.8f,
+        "Sandbag" or "Sleeper" => 0.7f,
+        "Curtain" or "Mattress" or "Blanket" or "Enamel" or "Locker" or "PaintedWood" => 0.85f,
+        "FloorTiles" or "WallTiles" or "Linoleum" or "Dirt" or "Sand" or "Salt" or "Gravel" or "RustShip" => 0.25f,
+        _ => 0.6f,
+    };
+
+    public static float TileOf(Material m) =>
+        m != null && Surfaces.TryGetValue(m.name, out var s) && m.GetTexture("_BaseMap") != null ? s.tile : 0f;
+
+    // Текстурированной детали — развёртку по реальному размеру (WorldUV).
+    public static void TextureScale(GameObject go, Material m)
+    {
+        float tile = TileOf(m);
+        if (tile <= 0f || go.GetComponent<MeshFilter>() == null || go.GetComponent<WorldUV>() != null)
+            return;
+        go.AddComponent<WorldUV>().SetTile(tile);
+    }
+
+    static void ApplyTexture(Material material, string name)
+    {
+        if (!Surfaces.TryGetValue(name, out var s))
+            return;
+        string folder = $"Assets/Art/Surfaces/{s.tex}";
+        var color = AssetDatabase.LoadAssetAtPath<Texture2D>($"{folder}/{s.tex}_1K-JPG_Color.jpg");
+        var normal = AssetDatabase.LoadAssetAtPath<Texture2D>($"{folder}/{s.tex}_1K-JPG_NormalGL.jpg");
+        if (color == null)
+            return;
+        material.SetTexture("_BaseMap", color);
+        if (normal != null)
+        {
+            material.SetTexture("_BumpMap", normal);
+            material.EnableKeyword("_NORMALMAP");
+        }
+        // Текстура уже несёт цвет: оттенок палитры слабее, иначе всё станет грязным.
+        var tint = material.color;
+        material.color = Color.Lerp(Color.white, tint, TintStrength(name));
+        EditorUtility.SetDirty(material);
+    }
+
     public static Material GetMaterial(string name, Color color)
     {
         string path = $"{MaterialFolder}/{name}.mat";
         var existing = AssetDatabase.LoadAssetAtPath<Material>(path);
         if (existing != null)
+        {
+            existing.color = color;
+            ApplySurface(existing, name, color);
+            ApplyTexture(existing, name);
             return existing;
+        }
 
         if (!AssetDatabase.IsValidFolder("Assets/Materials"))
             AssetDatabase.CreateFolder("Assets", "Materials");
@@ -39,8 +150,42 @@ public static class SceneBuildKit
             AssetDatabase.CreateFolder("Assets/Materials", "Test");
 
         var material = new Material(Shader.Find("Universal Render Pipeline/Lit")) { color = color };
+        ApplySurface(material, name, color);
+        ApplyTexture(material, name);
         AssetDatabase.CreateAsset(material, path);
         return material;
+    }
+
+    static void ApplySurface(Material material, string name, Color color)
+    {
+        // Немного блеска на металле и стекле, остальное матовое, как дерево и штукатурка.
+        material.SetFloat("_Smoothness", name is "Metal" or "Glass" or "Tire" or "Chrome" ? 0.6f : name is "Rust" or "Enamel" or "WallTiles" or "FloorTiles" ? 0.35f : 0.15f);
+        material.SetFloat("_Metallic", name is "Metal" or "Chrome" ? 0.7f : 0f);
+        if (name == "Glass")
+        {
+            // Полупрозрачное стекло с бликом: сквозь окна видно комнату.
+            material.SetFloat("_Surface", 1f);
+            material.SetFloat("_Blend", 0f);
+            material.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            material.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            material.SetFloat("_ZWrite", 0f);
+            material.SetFloat("_Smoothness", 0.92f);
+            material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            material.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+            material.color = new Color(color.r, color.g, color.b, 0.35f);
+        }
+        if (name == "Water")
+        {
+            material.SetFloat("_Smoothness", 0.95f);
+            material.SetFloat("_Metallic", 0.1f);
+        }
+        EditorUtility.SetDirty(material);
+        if (!Emissive.TryGetValue(name, out float power))
+            return;
+        material.EnableKeyword("_EMISSION");
+        material.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
+        material.SetColor("_EmissionColor", color * power);
+        EditorUtility.SetDirty(material);
     }
 
     // ---------------------------------------------------------------- геометрия
@@ -54,6 +199,7 @@ public static class SceneBuildKit
         cube.transform.position = position;
         cube.transform.localScale = size;
         cube.GetComponent<Renderer>().sharedMaterial = material;
+        TextureScale(cube, material);
         return cube;
     }
 
@@ -75,6 +221,7 @@ public static class SceneBuildKit
         // Plane 10×10 м.
         floor.transform.localScale = new Vector3(size / 10f, 1f, size / 10f);
         floor.GetComponent<Renderer>().sharedMaterial = material;
+        TextureScale(floor, material);
         return floor;
     }
 
@@ -141,6 +288,10 @@ public static class SceneBuildKit
         {
             root.AddComponent<PlayerInteractor>();
             root.AddComponent<PlayerSupplies>();
+            root.AddComponent<PlayerAction>();
+            var pose = root.AddComponent<WeaponPose>();
+            SetObject(pose, "flashMaterial", TextureKit.Particle("MuzzleFlash", new Color(1f, 0.7f, 0.3f, 1f), true));
+            root.AddComponent<Barricader>();
 
             // Фонарик на груди, чуть вниз, чтобы освещал пол перед игроком.
             var lamp = new GameObject("Фонарик").AddComponent<Light>();
@@ -173,17 +324,32 @@ public static class SceneBuildKit
         collider.radius = 0.35f;
         collider.center = new Vector3(0f, 0.9f, 0f);
 
-        var agent = root.AddComponent<NavMeshAgent>();
-        agent.height = 1.8f;
-        agent.radius = 0.35f;
-        agent.angularSpeed = 360f;
-        agent.stoppingDistance = 1.1f;
-        // EnemyAI включит агента в Start, когда навигационная сетка уже построена.
-        agent.enabled = false;
-
+        // Виды из старой игры: «Бродяга» обычный, «Кашляющий» слабее и выдаёт себя кашлем,
+        // «Громила» крупнее, вдвое живучее, бьёт и ломает двери сильнее, но медленнее.
+        bool brute = number % 5 == 0, cougher = !brute && number % 2 == 1;
+        if (brute)
+        {
+            root.name = $"Громила {number}";
+            root.transform.localScale = Vector3.one * 1.18f;
+        }
+        else if (cougher)
+            root.name = $"Кашляющий {number}";
         var health = root.AddComponent<Health>();
-        SetFloat(health, "maxHealth", 60f);
-        root.AddComponent<EnemyAI>();
+        SetFloat(health, "maxHealth", brute ? 130f : cougher ? 45f : 60f);
+        var ai = root.AddComponent<EnemyAI>();
+        if (brute)
+        {
+            SetFloat(ai, "attackDamage", 24f);
+            SetFloat(ai, "chaseSpeed", 2.9f);
+            SetString(ai, "corpseName", "тело «Громилы»");
+        }
+        if (cougher)
+        {
+            SetBool(ai, "coughs", true);
+            SetFloat(ai, "chaseSpeed", 3.1f);
+            SetFloat(ai, "attackDamage", 11f);
+            SetString(ai, "corpseName", "тело «Кашляющего»");
+        }
         var animator = root.AddComponent<CharacterAnimator>();
         SetObject(animator, "fallbackBody", Body(root.transform, model, material, 1.8f));
         var steps = root.AddComponent<Footsteps>();
@@ -197,7 +363,12 @@ public static class SceneBuildKit
     // тело можно обыскать (таблица bandit: патроны, «Астра», доллары, иногда ПМ).
     public static GameObject Bandit(Vector3 position, Material material, int number)
     {
-        var root = Grey(position, material, number, "SK_Bandit");
+        // Несколько обликов бандитов, если их модели есть: SK_Bandit, SK_Bandit2, SK_Bandit3.
+        string model = "SK_Bandit";
+        int look = number % 3;
+        if (look > 0 && HasModel("SK_Bandit" + (look + 1)))
+            model = "SK_Bandit" + (look + 1);
+        var root = Grey(position, material, number, model);
         root.name = $"Бандит {number}";
         SetFloat(root.GetComponent<Health>(), "maxHealth", 70f);
         var ai = root.GetComponent<EnemyAI>();
@@ -212,12 +383,27 @@ public static class SceneBuildKit
         SetFloat(ai, "wanderRadius", 4f);
         SetString(ai, "corpseLoot", "bandit");
         SetString(ai, "corpseName", "тело бандита");
+        // Каждый третий с карабином: стреляет дальше и больнее, но реже.
+        bool rifle = number % 3 == 0;
+        if (rifle)
+        {
+            SetFloat(ai, "shootRange", 16f);
+            SetFloat(ai, "shotDamage", 18f);
+            SetFloat(ai, "shootCooldown", 2.4f);
+            SetFloat(ai, "accuracy", 0.7f);
+        }
+        var pose = root.AddComponent<WeaponPose>();
+        SetObject(pose, "flashMaterial", TextureKit.Particle("MuzzleFlash", new Color(1f, 0.7f, 0.3f, 1f), true));
+        var weapon = root.AddComponent<EnemyWeapon>();
+        SetString(weapon, "itemId", rifle ? "rifle" : "pm");
         return root;
     }
 
     // Видимая часть персонажа. Если модель уже лежит в Assets/Art/Models, ставим её
     // с Animator Controller, иначе капсулу с «носом», чтобы было видно, куда смотрит.
-    static Transform Body(Transform root, string modelName, Material material, float height)
+    public static bool HasModel(string modelName) => AssetDatabase.LoadAssetAtPath<GameObject>($"{ModelFolder}/{modelName}.fbx") != null;
+
+    public static Transform Body(Transform root, string modelName, Material material, float height)
     {
         string modelPath = $"{ModelFolder}/{modelName}.fbx";
         var model = AssetDatabase.LoadAssetAtPath<GameObject>(modelPath);
@@ -280,6 +466,7 @@ public static class SceneBuildKit
         camera.fieldOfView = 35f;
         camera.clearFlags = CameraClearFlags.SolidColor;
         camera.backgroundColor = background;
+        GraphicsSetup.SetupCamera(camera);
         cameraObject.AddComponent<AudioListener>();
         var iso = cameraObject.AddComponent<IsoCamera>();
         if (target != null)
@@ -292,7 +479,7 @@ public static class SceneBuildKit
 
     public static void Navigation(Vector3 center, Vector3 size)
     {
-        var nav = new GameObject("Навигация").AddComponent<RuntimeNavMesh>();
+        var nav = new GameObject("Навигация").AddComponent<PathGrid>();
         nav.transform.position = center;
         Set(nav, "size", p => p.vector3Value = size);
     }
@@ -308,6 +495,7 @@ public static class SceneBuildKit
         go.AddComponent<GameMenus>();
         go.AddComponent<GameWindows>();
         go.AddComponent<DialogueUI>();
+        go.AddComponent<MusicPlayer>();
         return manager;
     }
 
@@ -333,16 +521,17 @@ public static class SceneBuildKit
         trigger.radius = 0.6f;
         trigger.center = new Vector3(0f, 0.5f, 0f);
 
-        // Размеры из плана арта: бутылка 0,30 м, остальное примерно с ладонь.
-        Vector3 size = item switch
+        // Модель предмета (Poly Haven) или фигурка ItemShapes, чуть крупнее настоящей,
+        // чтобы её было видно с высоты камеры.
+        var visual = PropModels.ForItem(item, root.transform);
+        if (visual == null)
         {
-            "water_clean" or "water_dirty" or "bottle_empty" => new Vector3(0.1f, 0.3f, 0.1f),
-            "antidote" => new Vector3(0.25f, 0.12f, 0.15f),
-            _ => new Vector3(0.18f, 0.08f, 0.12f),
-        };
-        var visual = Block("Модель", Vector3.zero, size, material, root.transform);
-        Object.DestroyImmediate(visual.GetComponent<Collider>());
-        visual.transform.localPosition = new Vector3(0f, 0.5f, 0f);
+            visual = ItemShapes.Build(item, root.transform);
+            visual.transform.localScale = Vector3.one * 1.6f;
+        }
+        else
+            visual.transform.localScale = Vector3.one * 1.3f;
+        visual.transform.localPosition = new Vector3(0f, 0.35f, 0f);
 
         // Мягкий свет под предметом: так его видно и с высоты камеры, и в темноте.
         var glow = PointLight("Подсветка", position + Vector3.up * 0.4f, new Color(1f, 0.85f, 0.5f), 1.5f, 2f);
@@ -379,12 +568,56 @@ public static class SceneBuildKit
         return Crate(name, position, material, "", list);
     }
 
+    // Какой моделью изображать хранилище с этой таблицей добычи, и её наибольший размер, м.
+    static (string model, float size) CrateModel(string lootTable) => lootTable switch
+    {
+        "medical" => ("medical_box", 0.5f),
+        "books" => ("wooden_bookshelf_worn", 2f),
+        "kitchen" => ("painted_wooden_cabinet", 1.2f),
+        "locker" or "trunk" => ("metal_toolbox", 0.5f),
+        "bandit" or "lab" => ("old_military_crate", 0.9f),
+        _ => ("wooden_crate_01", 0.85f),
+    };
+
     // Ящик с таблицей добычи из loot.json (home, kitchen, medical…) и обязательным содержимым.
     public static SearchContainer Crate(string name, Vector3 position, Material material, string lootTable, params (string item, int amount)[] loot)
     {
-        // Ящик 0,8×0,5×0,5 м, крышка отдельно, ось на заднем ребре.
         var root = new GameObject(name);
         root.transform.position = position;
+        var (model, size) = CrateModel(lootTable);
+        var holder = PropKit.Model(root.transform, "Корпус", model, Vector3.zero, size);
+        if (holder != null)
+            CrateLid(root.transform, holder);
+        else
+            PrimitiveCrate(root.transform, position, material);
+        return FillCrate(root, lootTable, loot);
+    }
+
+    // Крышку модели (часть с именем «…_lid») вешаем на ось у заднего верхнего ребра,
+    // и SearchContainer откидывает её при обыске.
+    static void CrateLid(Transform root, GameObject holder)
+    {
+        Transform lid = null;
+        foreach (var t in holder.GetComponentsInChildren<Transform>())
+            if (t.name.EndsWith("_lid") || t.name.EndsWith("_lid_a"))
+                lid = t;
+        if (lid == null)
+            return;
+        // Части экземпляра модели переставлять нельзя: распаковываем его в обычные объекты.
+        var prefabRoot = UnityEditor.PrefabUtility.GetOutermostPrefabInstanceRoot(lid.gameObject);
+        if (prefabRoot != null)
+            UnityEditor.PrefabUtility.UnpackPrefabInstance(prefabRoot, UnityEditor.PrefabUnpackMode.Completely, UnityEditor.InteractionMode.AutomatedAction);
+        var b = PropModels.LocalBounds(root, lid);
+        var hinge = new GameObject("Ось крышки").transform;
+        hinge.SetParent(root, false);
+        hinge.localPosition = new Vector3(b.center.x, b.max.y, b.min.z);
+        lid.SetParent(hinge, true);
+    }
+
+    static void PrimitiveCrate(Transform rootT, Vector3 position, Material material)
+    {
+        // Ящик 0,8×0,5×0,5 м, крышка отдельно, ось на заднем ребре.
+        var root = rootT.gameObject;
         var box = Block("Корпус", position + new Vector3(0f, 0.22f, 0f), new Vector3(0.8f, 0.44f, 0.5f), material, root.transform);
         box.name = "Корпус";
         // Доски и уголки, чтобы ящик читался как ящик, а не как кирпич.
@@ -394,15 +627,21 @@ public static class SceneBuildKit
         foreach (float x in new[] { -0.39f, 0.39f })
             PropKit.Part(root.transform, "Уголок", PrimitiveType.Cube, new Vector3(x, 0.22f, 0f), new Vector3(0.04f, 0.46f, 0.52f), "Metal", collider: false);
 
+        // Ось сзади (−Z), крышка лежит вперёд: поворот на −110° поднимает её вверх.
         var hinge = new GameObject("Ось крышки").transform;
         hinge.SetParent(root.transform, false);
-        hinge.localPosition = new Vector3(0f, 0.44f, 0.25f);
+        hinge.localPosition = new Vector3(0f, 0.44f, -0.25f);
         var lid = Block("Крышка", Vector3.zero, new Vector3(0.82f, 0.06f, 0.52f), material, hinge);
-        lid.transform.localPosition = new Vector3(0f, 0.03f, -0.26f);
+        lid.transform.localPosition = new Vector3(0f, 0.03f, 0.26f);
         Object.DestroyImmediate(lid.GetComponent<Collider>());
+    }
 
+    static SearchContainer FillCrate(GameObject root, string lootTable, (string item, int amount)[] loot)
+    {
         var container = root.AddComponent<SearchContainer>();
-        Set(container, "lid", p => p.objectReferenceValue = hinge);
+        var hinge = root.transform.Find("Ось крышки");
+        if (hinge != null)
+            Set(container, "lid", p => p.objectReferenceValue = hinge);
         Set(container, "contents", p =>
         {
             p.arraySize = loot.Length;

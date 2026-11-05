@@ -55,6 +55,12 @@ public static class SaveSystem
 
     public static bool Exists => File.Exists(FilePath);
 
+    public static void Delete()
+    {
+        if (File.Exists(FilePath))
+            File.Delete(FilePath);
+    }
+
     public static bool Save()
     {
         var player = GameObject.FindWithTag("Player");

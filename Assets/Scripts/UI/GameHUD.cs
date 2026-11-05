@@ -113,7 +113,7 @@ public class GameHUD : MonoBehaviour
         UIFactory.Place(promptText.rectTransform, new Vector2(0.5f, 0f), new Vector2(0f, 140f), new Vector2(900f, 50f));
 
         var controls = UIFactory.Text("Управление", canvas,
-            "WASD идти  Shift бег  C красться  ЛКМ удар  1/2/3 оружие  R перезарядка  E действие  Q пить  I инвентарь  K крафт  H здоровье  J журнал  G словарь  F5/F9 сохранить/загрузить",
+            "WASD идти  Shift бег  C красться  ЛКМ удар  1/2/3 оружие  R перезарядка  E действие  B заколотить  Q пить  I инвентарь  K крафт  H здоровье  M карта  J журнал  G словарь  F5/F9 сохранить/загрузить",
             18, TextAnchor.LowerRight);
         controls.color = new Color(1f, 1f, 1f, 0.55f);
         UIFactory.Place(controls.rectTransform, new Vector2(1f, 0f), new Vector2(-24f, 18f), new Vector2(1200f, 30f));
@@ -178,8 +178,7 @@ public class GameHUD : MonoBehaviour
     string ItemsLine()
     {
         var sb = new System.Text.StringBuilder();
-        float air = WorldClock.Instance != null && WorldClock.Instance.Indoor ? 14f : WorldClock.AirTemp;
-        sb.Append($"{WorldClock.Text}    {(WorldClock.IsNight ? "ночь" : "день")}, {air:0} °C").Append('\n');
+        sb.Append($"{WorldClock.Text}    {(WorldClock.IsNight ? "ночь" : "день")}").Append('\n');
         sb.Append($"Вода: {GameSession.Count(ItemId.Water)} [Q]    Батарейки: {GameSession.Count(ItemId.Batteries)}    ");
         float w = GameSession.Weight(), limit = GameSession.CarryLimit();
         sb.Append(w > limit ? $"<color=#e07050>Вес {w:0.0}/{limit:0}</color>" : $"Вес {w:0.0}/{limit:0}");

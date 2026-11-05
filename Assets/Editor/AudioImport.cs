@@ -13,11 +13,23 @@ public class AudioImport : AssetPostprocessor
 {
     const string Folder = "Assets/Resources/Audio/";
 
-    static readonly string[] LongLoops = { "DoorBash", "ZombieBreath", "AmbientWind", "AmbientHum" };
-    static readonly string[] Flat = { "UIClick", "Win", "Lose", "AmbientWind", "AmbientHum" };
+    static readonly string[] LongLoops = { "DoorBash", "ZombieBreath", "AmbientWind", "AmbientHum", "Rain", "Domra", "Thunder" };
+    static readonly string[] Flat = { "UIClick", "Win", "Lose", "AmbientWind", "AmbientHum", "Rain", "Domra", "Thunder" };
 
     void OnPreprocessAudio()
     {
+        // Озвучка реплик: сжатая, без 3D (говорящий рядом, окно диалога на весь экран).
+        if (assetPath.StartsWith("Assets/Resources/Voice/", StringComparison.Ordinal))
+        {
+            var voice = (AudioImporter)assetImporter;
+            var vs = voice.defaultSampleSettings;
+            vs.loadType = AudioClipLoadType.CompressedInMemory;
+            vs.compressionFormat = AudioCompressionFormat.Vorbis;
+            vs.quality = 0.6f;
+            voice.defaultSampleSettings = vs;
+            voice.forceToMono = true;
+            return;
+        }
         if (!assetPath.StartsWith(Folder, StringComparison.Ordinal))
             return;
 

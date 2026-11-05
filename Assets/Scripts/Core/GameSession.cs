@@ -18,20 +18,6 @@ public class ItemStack
 }
 
 [Serializable]
-public class Wound
-{
-    public string type;      // Порез, Укус, Ушиб, Перелом
-    public string part;      // голова, торс, левая рука…
-    public bool bleeding;
-    public bool bandaged;
-    public bool dirty;       // перевязано грязной тряпкой
-    public bool disinfected;
-    public bool splinted;
-    public bool inflamed;
-    public float left;       // игровых минут до заживления
-}
-
-[Serializable]
 public class SkillState
 {
     public int lvl;
@@ -54,10 +40,9 @@ public class SessionData
 
     public float health = GameSession.StartHealth;
     public float battery = GameSession.StartBattery;
-    public float hunger = 10f, thirst = 15f, fatigue = 10f, mood = 60f, temp = 36.6f;
-    public float disease, poison, pain, painkiller;
-    public float sinceSmoke;
-    public List<Wound> wounds = new();
+    public float hunger = 10f, thirst = 15f, fatigue = 10f;
+    // Болезнь 0..100: пыль без респиратора, сырое мясо, грязная вода. В 100 герой умирает.
+    public float disease;
 
     public Dictionary<string, int> quests = new();
     public HashSet<string> flags = new();
@@ -69,6 +54,10 @@ public class SessionData
     public HashSet<string> radioHeard = new();
     // Что осталось у торговцев (Галя, Ким). Заполняется из npcs.json при первом обмене.
     public Dictionary<string, Dictionary<string, int>> traderStock = new();
+    // Открытые на карте клетки по сценам: строка из 0 и 1, клетка 4 × 4 м (MapInfo).
+    public Dictionary<string, string> mapSeen = new();
+    // Суровый режим: одна жизнь, сохранение только во сне.
+    public bool hardcore;
 }
 
 // Состояние героя, которое переживает смену сцен. Обычные объекты сцены уничтожаются
@@ -198,6 +187,18 @@ public static class GameSession
             Data.items.Add(stack);
             InventoryChanged?.Invoke();
         }
+    }
+
+    // Новая стопка предмета с прочностью и зарядом по умолчанию (для контейнеров).
+    public static ItemStack MakeStack(string id, int count = 1)
+    {
+        var def = GameData.Item(id);
+        if (def == null)
+            return null;
+        var st = NewStack(id);
+        if (def.Stackable)
+            st.count = count;
+        return st;
     }
 
     static ItemStack NewStack(string id)

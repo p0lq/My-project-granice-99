@@ -1,8 +1,9 @@
+using System.Collections.Generic;
 using UnityEngine;
 
-// Показывает в руке героя оружие, которое сейчас выбрано: нож или монтировку.
-// Пока нет моделей, оба собраны из примитивов в реальном размере (нож 0,28 м, монтировка 0,8 м).
-// Крепятся к кости правой руки скелета Humanoid; у капсулы без скелета — к боку тела.
+// Показывает в руке героя оружие, которое сейчас надето: модель Poly Haven этого предмета
+// (PropModels), а если модели нет, то фигуру из примитивов по классу оружия.
+// Крепится к кости правой руки скелета Humanoid; у капсулы без скелета к боку тела.
 [RequireComponent(typeof(PlayerCombat))]
 public class WeaponHolder : MonoBehaviour
 {
@@ -10,17 +11,26 @@ public class WeaponHolder : MonoBehaviour
     [SerializeField] Vector3 gripOffset = new Vector3(0f, 0.08f, 0.03f);
     [Tooltip("Поворот оружия относительно кисти. Оси костей у разных моделей разные, подгоняется здесь")]
     [SerializeField] Vector3 gripRotation = new Vector3(0f, 0f, 90f);
+    [Tooltip("Насколько рукоять уходит в кулак ниже кисти, м: модели стоят от конца рукояти")]
+    [SerializeField] float gripDepth = 0.05f;
+    [Tooltip("Поворот модели пистолета: у неё ствол лежит вдоль оси X, а не вперёд")]
+    [SerializeField] Vector3 pistolRotation = new Vector3(0f, -90f, 0f);
 
     GameObject knife;
     GameObject crowbar;
     GameObject gun;
+    Transform hand;
+    WeaponPose pose;
+    PlayerMovement movement;
+    readonly System.Collections.Generic.Dictionary<string, GameObject> models = new();
 
     void Awake()
     {
         var combat = GetComponent<PlayerCombat>();
         combat.WeaponChanged += Show;
+        pose = GetComponent<WeaponPose>();
+        movement = GetComponent<PlayerMovement>();
 
-        Transform hand = null;
         var animator = GetComponentInChildren<Animator>();
         if (animator != null && animator.isHuman)
             hand = animator.GetBoneTransform(HumanBodyBones.RightHand);
@@ -42,13 +52,58 @@ public class WeaponHolder : MonoBehaviour
         Show(combat.CurrentClass);
     }
 
+    void Update()
+    {
+        if (pose == null)
+            return;
+        pose.Alert = movement == null || !movement.IsRunning;
+        var cam = Camera.main;
+        if (cam != null && UnityEngine.InputSystem.Mouse.current != null)
+        {
+            Ray ray = cam.ScreenPointToRay(UnityEngine.InputSystem.Mouse.current.position.ReadValue());
+            var plane = new Plane(Vector3.up, transform.position + Vector3.up * 1.2f);
+            if (plane.Raycast(ray, out float d))
+            {
+                Vector3 p = ray.GetPoint(d);
+                // Целимся только вперёд: если курсор за спиной, ствол смотрит прямо.
+                pose.AimPoint = Vector3.Dot(p - transform.position, transform.forward) > 0.5f ? p : (Vector3?)null;
+            }
+        }
+    }
+
     // Пустые руки — ничего не показываем, иначе вид оружия по его классу.
     void Show(int weaponClass)
     {
-        bool armed = GameSession.Equipped("weapon") != null;
-        knife.SetActive(armed && weaponClass == PlayerCombat.OneHanded);
-        crowbar.SetActive(armed && weaponClass == PlayerCombat.TwoHanded);
-        gun.SetActive(armed && weaponClass == PlayerCombat.Gun);
+        string id = GameSession.Equipped("weapon")?.id;
+        GameObject model = id != null ? Model(id) : null;
+        foreach (var m in models.Values)
+            if (m != null)
+                m.SetActive(m == model);
+        bool primitive = id != null && model == null;
+        if (pose != null)
+            pose.SetWeapon(model != null ? model.GetComponent<WeaponRig>() : null);
+        knife.SetActive(primitive && weaponClass == PlayerCombat.OneHanded);
+        crowbar.SetActive(primitive && weaponClass == PlayerCombat.TwoHanded);
+        gun.SetActive(primitive && weaponClass == PlayerCombat.Gun);
+    }
+
+    GameObject Model(string id)
+    {
+        if (models.TryGetValue(id, out var cached))
+            return cached;
+        GameObject root = null;
+        if (PropModels.HasItemModel(id))
+        {
+            var weapon = WeaponRig.Create(id, hand, gripOffset, gripRotation, gripDepth, pistolRotation);
+            root = weapon != null ? weapon.gameObject : null;
+            if (root != null && hand == transform)
+            {
+                root.transform.localPosition = new Vector3(0.38f, 0.9f, 0.15f);
+                root.transform.localRotation = Quaternion.Euler(80f, 0f, 0f);
+            }
+        }
+        models[id] = root;
+        return root;
     }
 
     GameObject Build(string name, Transform hand, System.Action<Transform> parts)

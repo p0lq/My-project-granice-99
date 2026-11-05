@@ -53,7 +53,22 @@ public class Collectible : MonoBehaviour
     {
         if (PickedUp || Time.time < pickupAfter || !other.CompareTag("Player"))
             return;
+        PickUpNow();
+    }
 
+    // Для окна инвентаря: вещь на земле рядом, показывается в панели «На земле».
+    public ItemStack AsStack() => stack ??= MakeStack();
+
+    ItemStack MakeStack()
+    {
+        var st = GameSession.MakeStack(itemId, amount);
+        return st ?? new ItemStack { id = itemId, count = amount };
+    }
+
+    public void PickUpNow()
+    {
+        if (PickedUp)
+            return;
         PickedUp = true;
         if (stack != null)
             GameSession.AddStack(stack);
@@ -75,12 +90,21 @@ public class Collectible : MonoBehaviour
         trigger.radius = 0.6f;
         trigger.center = new Vector3(0f, 0.5f, 0f);
 
-        var model = GameObject.CreatePrimitive(PrimitiveType.Cube);
-        Object.Destroy(model.GetComponent<Collider>());
-        model.transform.SetParent(root.transform, false);
-        model.transform.localPosition = new Vector3(0f, 0.4f, 0f);
-        model.transform.localScale = new Vector3(0.2f, 0.12f, 0.15f);
-        model.GetComponent<Renderer>().material.color = new Color(0.3f, 0.7f, 0.9f);
+        var model = PropModels.ForItem(stack.id, root.transform);
+        if (model != null)
+        {
+            // Модели оружия стоят рукоятью вниз; на земле их кладём плашмя.
+            if (stack.Def?.Slot == "weapon")
+                model.transform.localRotation = Quaternion.Euler(90f, Random.Range(0f, 360f), 0f);
+            model.transform.localPosition = new Vector3(0f, 0.35f, 0f);
+        }
+        else
+        {
+            // Модели нет — фигурка из ItemShapes, увеличенная, чтобы её было видно сверху.
+            model = ItemShapes.Build(stack.id, root.transform);
+            model.transform.localPosition = new Vector3(0f, 0.35f, 0f);
+            model.transform.localScale = Vector3.one * 1.6f;
+        }
 
         var glow = new GameObject("Подсветка").AddComponent<Light>();
         glow.type = LightType.Point;

@@ -24,6 +24,8 @@ public class CharacterAnimator : MonoBehaviour
     static readonly int DeadId = Animator.StringToHash("Dead");
     static readonly int ScreamId = Animator.StringToHash("Scream");
     static readonly int WeaponId = Animator.StringToHash("Weapon");
+    static readonly int StrikeSpeedId = Animator.StringToHash("StrikeSpeed");
+    static readonly int WeaponKindId = Animator.StringToHash("WeaponKind");
 
     [Tooltip("Если пусто, ищется в дочерних объектах (Animator висит на импортированной модели)")]
     [SerializeField] Animator animator;
@@ -36,6 +38,9 @@ public class CharacterAnimator : MonoBehaviour
     EnemyAI enemy;
     int crouchArmsLayer = -1;
     float crouchArmsWeight;
+    int actionLayer = -1;
+    float actionWeight;
+    bool acting;
     readonly HashSet<int> parameters = new();
 
     void Awake()
@@ -44,12 +49,13 @@ public class CharacterAnimator : MonoBehaviour
             animator = GetComponentInChildren<Animator>();
         if (animator != null)
         {
-            // Модель двигает CharacterController или NavMeshAgent, а не анимация.
+            // Модель двигает CharacterController или EnemyAI, а не анимация.
             animator.applyRootMotion = false;
             foreach (var p in animator.parameters)
                 parameters.Add(p.nameHash);
             // Слой рук для приседа есть только у героя (его создаёт сборщик аниматора).
             crouchArmsLayer = animator.GetLayerIndex("Руки крадучись");
+            actionLayer = animator.GetLayerIndex("Действия");
         }
 
         playerMovement = GetComponent<PlayerMovement>();
@@ -58,7 +64,14 @@ public class CharacterAnimator : MonoBehaviour
         var combat = GetComponent<PlayerCombat>();
         if (combat != null)
         {
-            combat.Attacked += () => Trigger(AttackId);
+            combat.Attacked += () =>
+            {
+                if (animator != null && Has(StrikeSpeedId))
+                    animator.SetFloat(StrikeSpeedId, 1f / Mathf.Max(0.1f, combat.StrikeSlowdown));
+                if (animator != null && Has(WeaponKindId))
+                    animator.SetInteger(WeaponKindId, PlayerCombat.KindOf(GameSession.Equipped("weapon")));
+                Trigger(AttackId);
+            };
             combat.WeaponChanged += SetWeapon;
         }
         if (enemy != null)
@@ -107,6 +120,35 @@ public class CharacterAnimator : MonoBehaviour
             crouchArmsWeight = Mathf.MoveTowards(crouchArmsWeight, crouching ? 1f : 0f, Time.deltaTime * 4f);
             animator.SetLayerWeight(crouchArmsLayer, crouchArmsWeight);
         }
+        if (actionLayer > 0)
+        {
+            actionWeight = Mathf.MoveTowards(actionWeight, acting ? 1f : 0f, Time.deltaTime * 5f);
+            animator.SetLayerWeight(actionLayer, actionWeight);
+        }
+    }
+
+    // Действие со временем (PlayerAction): еда, питьё, перезарядка, лазание, молоток.
+    // Состояние с этим именем ищется в слое «Действия», потом в основном слое.
+    // Нет клипа — ничего не происходит, герой стоит в обычной позе.
+    public void PlayAction(string state)
+    {
+        if (animator == null)
+            return;
+        int hash = Animator.StringToHash(state);
+        if (actionLayer > 0 && animator.HasState(actionLayer, hash))
+        {
+            acting = true;
+            animator.CrossFadeInFixedTime(hash, 0.15f, actionLayer);
+        }
+        else if (animator.HasState(0, hash))
+            animator.CrossFadeInFixedTime(hash, 0.15f, 0);
+    }
+
+    public void StopAction()
+    {
+        acting = false;
+        if (animator != null && actionLayer > 0 && animator.HasState(actionLayer, Animator.StringToHash("Пусто")))
+            animator.CrossFadeInFixedTime("Пусто", 0.2f, actionLayer);
     }
 
     void SetWeapon(int weapon)

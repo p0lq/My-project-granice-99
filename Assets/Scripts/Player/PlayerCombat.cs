@@ -21,6 +21,24 @@ public class PlayerCombat : MonoBehaviour
 
     // Сколько длится анимация удара или выстрела. Сборщик аниматора подгоняет под неё скорость клипа.
     public const float AttackDuration = 0.49f;
+
+    // Вид удара для аниматора (WeaponKind): колющий, рубящий одной рукой, с размаха двумя,
+    // сверху тяжёлым, выстрел.
+    public const int KindStab = 1, KindSlash = 2, KindSwing = 3, KindHeavy = 4, KindGun = 5;
+
+    public static int KindOf(ItemStack stack)
+    {
+        var def = stack?.Def;
+        if (def == null) return KindStab;
+        if (def.type == "gun") return KindGun;
+        return stack.id switch
+        {
+            "knife" => KindStab,
+            "machete" or "hammer" => KindSlash,
+            "sledgehammer" or "shovel" or "ketmen" or "axe" => KindHeavy,
+            _ => def.weight < 0.7f ? KindSlash : KindSwing,
+        };
+    }
     const float MeleeCooldown = 0.5f;
     // В старой игре урон шёл по 100 HP «Серых» с другим ритмом боя; так нож бьёт ~18, топор ~44.
     const float DamageScale = 2.2f;
@@ -52,6 +70,11 @@ public class PlayerCombat : MonoBehaviour
     public event Action<bool> Struck;
     public event Action<int> WeaponChanged;
     public event Action<Vector3, Vector3> Shot;
+    // Началась перезарядка, длительность в секундах (WeaponPose двигает руки).
+    public event Action<float> Reloading;
+    // Во сколько раз медленнее обычного идёт замах (кувалда тяжелее ножа). CharacterAnimator
+    // передаёт его аниматору (StrikeSpeed).
+    public float StrikeSlowdown { get; private set; } = 1f;
 
     public float LastNoiseTime { get; private set; } = float.NegativeInfinity;
     public float AttackNoise { get; private set; } = 6f;
@@ -152,8 +175,13 @@ public class PlayerCombat : MonoBehaviour
         }
 
         FaceCursor();
-        float impact = cls == Gun ? 0.1f : AttackDuration * (cls == TwoHanded ? 0.65f : 0.5f);
-        cooldownLength = cls == Gun ? Mathf.Max(weapon.Def.F("cd", 0.5f), AttackDuration) : MeleeCooldown;
+        // Лёгкое (нож, монтировка, мачете) бьёт раз в 0,5 с, тяжёлое — по своему cd из
+        // items.json: топор 1,1 с, кувалда 1,6 с. Анимация замедляется так же.
+        float weight = weapon?.Def != null ? weapon.Def.weight : 0f;
+        float melee = weight >= 1.4f ? Mathf.Max(MeleeCooldown, weapon.Def.F("cd", MeleeCooldown) * 0.85f) : MeleeCooldown;
+        StrikeSlowdown = cls == Gun ? 1f : melee / MeleeCooldown;
+        float impact = cls == Gun ? 0.1f : AttackDuration * StrikeSlowdown * (cls == TwoHanded ? 0.65f : 0.5f);
+        cooldownLength = cls == Gun ? Mathf.Max(weapon.Def.F("cd", 0.5f), AttackDuration) : melee;
         nextAttackTime = Time.time + cooldownLength;
         pendingHitTime = Time.time + impact;
         pendingClass = cls;
@@ -166,6 +194,13 @@ public class PlayerCombat : MonoBehaviour
     // Шум без удара: обыск ящика, открытый люк. EnemyAI слышит его на расстоянии AttackNoise.
     public void MakeNoise()
     {
+        LastNoiseTime = Time.time;
+    }
+
+    // Шум заданного радиуса, м: разбитое стекло, молоток, перезарядка.
+    public void MakeNoise(float radius)
+    {
+        AttackNoise = radius;
         LastNoiseTime = Time.time;
     }
 
@@ -266,12 +301,24 @@ public class PlayerCombat : MonoBehaviour
         if (need <= 0) { GameMessages.Show("Оружие заряжено"); return; }
         if (have <= 0) { GameMessages.Show("Нет патронов"); return; }
         int n = Mathf.Min(need, have);
-        GameSession.Remove(ammo, n);
-        gun.charge = Mathf.Max(0f, gun.charge) + n;
-        nextAttackTime = Time.time + 1.5f;
-        cooldownLength = 1.5f;
-        Sfx.Play(SoundId.Click, transform.position + Vector3.up, 0.5f);
-        GameMessages.Show($"Зарядил: {gun.charge:0}/{mag}");
+        // Время перезарядки из items.json (reload), иначе по весу оружия: ПМ быстро, карабин долго.
+        float time = gun.Def.F("reload", Mathf.Clamp(gun.Def.weight * 0.8f, 1.4f, 3.2f));
+        var action = GetComponent<PlayerAction>();
+        void Done()
+        {
+            if (GameSession.Equipped("weapon") != gun)
+                return;
+            GameSession.Remove(ammo, n);
+            gun.charge = Mathf.Max(0f, gun.charge) + n;
+            GameMessages.Show($"Зарядил: {gun.charge:0}/{mag}");
+        }
+        Sfx.Play(SoundId.Reload, transform.position + Vector3.up, 0.5f);
+        MakeNoise(4f);
+        Reloading?.Invoke(time);
+        if (action == null || !action.Begin("Перезаряжаю", time, Done, 0f, "Reload"))
+            Done();
+        nextAttackTime = Time.time + time;
+        cooldownLength = time;
     }
 
     // Поворачиваем игрока к точке на земле под курсором.
